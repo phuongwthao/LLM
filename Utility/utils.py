@@ -10,6 +10,8 @@ from keras.layers import Dense
 from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import accuracy_score, precision_score, recall_score, roc_auc_score
+import json
+import datetime
 
 
 def load_data(file_path):
@@ -201,3 +203,42 @@ def _split_on_problems(X, seed, test_size=0.2):
     X_train = X[X["id"].isin(X_Train)]
     X_test = X[X["id"].isin(X_Test)]
     return X_train, X_test
+
+def _now_iso():
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+def compute_metrics(y_true, y_pred, y_prob=None):
+    """
+    Trả về dict metric: accuracy, precision, recall, f1 (+ auc nếu có y_prob).
+    Dùng cho mọi module để gom về main ghi JSON.
+    """
+    y_true = (np.asarray(y_true).astype(int)).ravel()
+    y_pred = (np.asarray(y_pred).astype(int)).ravel()
+
+    acc = accuracy_score(y_true, y_pred)
+    prec = precision_score(y_true, y_pred, zero_division=0)
+    rec  = recall_score(y_true, y_pred,   zero_division=0)
+    f1   = 2 * (prec * rec) / (prec + rec) if (prec + rec) > 0 else 0.0
+
+    out = {
+        "accuracy": float(acc),
+        "precision": float(prec),
+        "recall": float(rec),
+        "f1": float(f1),
+    }
+    if y_prob is not None:
+        try:
+            out["auc"] = float(roc_auc_score(y_true, np.asarray(y_prob).ravel()))
+        except Exception:
+            pass
+    return out
+
+def save_json_summary(config: dict, metrics: dict, out_path: str = "Results/summary.jsonl"):
+    """
+    Append 1 dòng JSON (JSONL) chứa config + metrics + timestamp.
+    Tự tạo thư mục Results nếu chưa có.
+    """
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    row = {"timestamp": _now_iso(), **config, **metrics}
+    with open(out_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")

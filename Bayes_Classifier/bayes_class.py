@@ -79,6 +79,6 @@ def run_on_problems(code_data, seed):
 
 
 def run(dataset, seed):
-    file_path = f"Datasets/{dataset}_Balanced_Embedded"
+    file_path = f"Datasets/{dataset}_Balanced"
     code_data = utils.load_data(file_path=file_path)
     run_on_problems(code_data=code_data, seed=seed)
