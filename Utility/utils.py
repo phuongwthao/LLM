@@ -194,6 +194,58 @@ def _tokenize(corpus):
     return tokenized_corpus
 
 
+def _fasttext(corpus, vector_size=200, seed=42):
+    """Tạo FastText embeddings cho corpus"""
+    from gensim.models import FastText
+    import os
+    
+    tokenized = _tokenize(corpus)
+    try:
+        ft_model = FastText(
+            sentences=tokenized,
+            vector_size=vector_size,
+            window=5,
+            min_count=2,
+            workers=os.cpu_count() or 4,
+            epochs=5,
+            seed=seed
+        )
+    except TypeError:
+        ft_model = FastText(
+            sentences=tokenized,
+            vector_size=vector_size,
+            window=5,
+            min_count=2,
+            workers=os.cpu_count() or 4,
+            epochs=5
+        )
+    
+    doc_vectors = []
+    for tokens in tokenized:
+        vecs = [ft_model.wv[t] for t in tokens if t in ft_model.wv]
+        if not vecs:
+            doc_vectors.append(np.zeros(vector_size, dtype=np.float32))
+        else:
+            doc_vectors.append(np.mean(vecs, axis=0, dtype=np.float32))
+    
+    return np.array(doc_vectors), ft_model
+
+
+def _sbert(corpus, model_name='sentence-transformers/all-MiniLM-L6-v2'):
+    """Tạo Sentence-BERT embeddings cho corpus"""
+    from sentence_transformers import SentenceTransformer
+    
+    model = SentenceTransformer(model_name)
+    embeddings = model.encode(
+        corpus,
+        convert_to_numpy=True,
+        show_progress_bar=True,
+        batch_size=32
+    )
+    
+    return embeddings, model
+
+
 # Cluster sampling
 def _split_on_problems(X, seed, test_size=0.2):
     unique_problems = X["id"].unique()

@@ -6,8 +6,10 @@ from datetime import datetime
 
 # Mapping các tổ hợp embedding/algorithm hợp lệ
 SUPPORTED = {
-    "TFIDF": {"DNN", "RF", "LR", "DT", "XGB", "OPCT", "GMM"},
-    "Word2Vec": {"DNN", "GMM"},
+    "TFIDF": {"DNN", "RF", "LR", "DT", "XGB", "GMM"},
+    "Word2Vec": {"DNN", "RF", "LR", "DT", "XGB", "GMM"},
+    "FastText": {"DNN", "RF", "LR", "DT", "XGB", "GMM"},
+    "SBERT": {"DNN", "RF", "LR", "DT", "XGB", "GMM"},
 }
 # Nhóm không phụ thuộc embedding
 NO_EMBED_ALGOS = {"features", "bayes"}
@@ -115,8 +117,46 @@ def import_module_for(embedding: str, algorithm: str):
     if embedding == "Word2Vec":
         if algorithm == "DNN":
             from ML_Algorithms.Deep_Neural_Network import DNN_Word2Vec as mod
+        elif algorithm == "RF":
+            from ML_Algorithms.Random_Forest import RF_Word2Vec as mod
+        elif algorithm == "LR":
+            from ML_Algorithms.Logistic_Regression import LR_Word2Vec as mod
+        elif algorithm == "DT":
+            from ML_Algorithms.Decision_Tree import DT_Word2Vec as mod
+        elif algorithm == "XGB":
+            from ML_Algorithms.eXtreme_Gradient_Boosting import XGB_Word2Vec as mod
         elif algorithm == "GMM":
             from ML_Algorithms.Gaussian_Mixture_Model import GMM_Word2Vec as mod
+        return mod
+
+    if embedding == "FastText":
+        if algorithm == "DNN":
+            from ML_Algorithms.Deep_Neural_Network import DNN_FastText as mod
+        elif algorithm == "RF":
+            from ML_Algorithms.Random_Forest import RF_FastText as mod
+        elif algorithm == "LR":
+            from ML_Algorithms.Logistic_Regression import LR_FastText as mod
+        elif algorithm == "DT":
+            from ML_Algorithms.Decision_Tree import DT_FastText as mod
+        elif algorithm == "XGB":
+            from ML_Algorithms.eXtreme_Gradient_Boosting import XGB_FastText as mod
+        elif algorithm == "GMM":
+            from ML_Algorithms.Gaussian_Mixture_Model import GMM_FastText as mod
+        return mod
+
+    if embedding == "SBERT":
+        if algorithm == "DNN":
+            from ML_Algorithms.Deep_Neural_Network import DNN_SBERT as mod
+        elif algorithm == "RF":
+            from ML_Algorithms.Random_Forest import RF_SBERT as mod
+        elif algorithm == "LR":
+            from ML_Algorithms.Logistic_Regression import LR_SBERT as mod
+        elif algorithm == "DT":
+            from ML_Algorithms.Decision_Tree import DT_SBERT as mod
+        elif algorithm == "XGB":
+            from ML_Algorithms.eXtreme_Gradient_Boosting import XGB_SBERT as mod
+        elif algorithm == "GMM":
+            from ML_Algorithms.Gaussian_Mixture_Model import GMM_SBERT as mod
         return mod
 
     raise AssertionError("Unhandled embedding mapping.")
@@ -152,7 +192,7 @@ def main():
     parser.add_argument(
         "--embedding",
         nargs="+",
-        choices=["TFIDF", "Word2Vec"],
+        choices=["TFIDF", "Word2Vec", "FastText", "SBERT"],
         default=["TFIDF"],
         help="One or more embeddings to run.",
     )

@@ -1,317 +1,259 @@
-"""
-Script để vẽ đồ thị so sánh kết quả các models từ file .npz
-Chạy: python visualize_results.py
-"""
 import os
+import json
+import argparse
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
-import seaborn as sns
+from sklearn.metrics import confusion_matrix
 
-# Thiết lập style
-plt.style.use('default')
-sns.set_palette("husl")
-plt.rcParams['figure.figsize'] = (12, 8)
-plt.rcParams['font.size'] = 10
+# -------------------- Utils --------------------
+def ensure_dir(path: str):
+    os.makedirs(path, exist_ok=True)
 
-# Tạo thư mục Plots nếu chưa có
-os.makedirs("Plots", exist_ok=True)
+def safe_f1(p: float, r: float) -> float:
+    return (2 * p * r / (p + r)) if (p + r) > 0 else 0.0
 
+def load_runs_jsonl(jsonl_path: str):
+    if not os.path.exists(jsonl_path):
+        raise FileNotFoundError(f"Không thấy file: {jsonl_path}")
 
-def load_results_from_npz():
-    """Load kết quả từ các file .npz"""
-    results = []
-    if not os.path.exists("Results"):
-        print("Thu muc Results khong ton tai!")
-        return []
-    
-    for file in os.listdir("Results"):
-        if file.endswith(".npz"):
-            # Parse tên file: {algorithm}_{embedding}.npz
-            name = file.replace(".npz", "")
-            parts = name.split("_")
-            if len(parts) >= 2:
-                embedding = parts[-1]  # TFIDF hoặc Word2Vec
-                algorithm = "_".join(parts[:-1])  # LR, DNN, RF, etc.
+    rows = []
+    with open(jsonl_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            emb = obj.get("embedding", "Unknown")
+            alg = obj.get("algorithm", "Unknown")
+            metrics = obj.get("metrics", {}) or {}
+
+            rows.append({
+                "embedding": emb,
+                "algorithm": alg,
+                "accuracy": metrics.get("accuracy"),
+                "precision": metrics.get("precision"),
+                "recall": metrics.get("recall"),
+                "auc": metrics.get("auc"),
+            })
+
+    df = pd.DataFrame(rows)
+    # bỏ dòng thiếu metric bắt buộc
+    df = df.dropna(subset=["precision", "recall"], how="any").copy()
+    df["f1"] = df.apply(lambda r: safe_f1(float(r["precision"]), float(r["recall"])), axis=1)
+    return df
+
+def aggregate_models(df: pd.DataFrame):
+    # gom theo (embedding, algorithm) → mean/std cho các metric
+    agg = df.groupby(["embedding", "algorithm"]).agg(
+        accuracy_mean=("accuracy", "mean"),
+        accuracy_std=("accuracy", "std"),
+        precision_mean=("precision", "mean"),
+        precision_std=("precision", "std"),
+        recall_mean=("recall", "mean"),
+        recall_std=("recall", "std"),
+        auc_mean=("auc", "mean"),
+        auc_std=("auc", "std"),
+        f1_mean=("f1", "mean"),
+        f1_std=("f1", "std"),
+        n_runs=("f1", "count"),
+    ).reset_index()
+
+    # model_name để in top5
+    agg["model_name"] = agg["algorithm"].astype(str) + "_" + agg["embedding"].astype(str)
+    return agg
+
+def ordered_unique(values, preferred_order=None):
+    uniq = list(dict.fromkeys(values))
+    if not preferred_order:
+        return sorted(uniq)
+    # đưa theo preferred_order trước, còn lại xếp sau
+    out = [x for x in preferred_order if x in uniq]
+    out += [x for x in uniq if x not in out]
+    return out
+
+# -------------------- Plotters --------------------
+def plot_heatmap(matrix, row_labels, col_labels, title, cbar_label, save_path):
+    plt.figure(figsize=(10, 6))
+    im = plt.imshow(matrix, aspect="auto", vmin=0, vmax=1)
+
+    plt.xticks(np.arange(len(col_labels)), col_labels, rotation=0)
+    plt.yticks(np.arange(len(row_labels)), row_labels)
+    plt.title(title, fontsize=13, fontweight="bold", pad=12)
+    plt.xlabel("Thuật toán ML", fontsize=11)
+    plt.ylabel("Embedding", fontsize=11)
+
+    # annotate
+    for i in range(matrix.shape[0]):
+        for j in range(matrix.shape[1]):
+            val = matrix[i, j]
+            if np.isnan(val):
+                text = "-"
             else:
-                algorithm = name
-                embedding = "Unknown"
-            
-            try:
-                data = np.load(f"Results/{file}")
-                model_data = {
-                    "algorithm": algorithm,
-                    "embedding": embedding,
-                    "model_name": f"{algorithm}_{embedding}"
-                }
-                
-                # Load các metrics
-                for metric in ['accuracy', 'precision', 'recall', 'f1', 'auc']:
-                    if metric in data.files:
-                        values = data[metric]
-                        if len(values) > 0:
-                            model_data[metric] = {
-                                'mean': float(np.mean(values)),
-                                'std': float(np.std(values)),
-                                'values': values.tolist()
-                            }
-                
-                results.append(model_data)
-            except Exception as e:
-                print(f"Lỗi khi load {file}: {e}")
-    
-    return results
+                text = f"{val:.3f}"
+            plt.text(j, i, text, ha="center", va="center", fontsize=9)
 
+    cbar = plt.colorbar(im)
+    cbar.set_label(cbar_label)
 
-def plot_comparison_bar_chart(results, save_path="Plots/comparison_bar.png"):
-    """Vẽ bar chart so sánh các models"""
-    if not results:
-        print("Khong co du lieu de ve!")
-        return
-    
-    metrics = ['accuracy', 'precision', 'recall', 'auc']
-    
-    # Chuẩn bị dữ liệu
-    model_names = [r['model_name'] for r in results]
-    metric_data = {m: [] for m in metrics}
-    
-    for r in results:
-        for m in metrics:
-            if m in r:
-                metric_data[m].append(r[m]['mean'])
-            else:
-                metric_data[m].append(0.0)
-    
-    # Vẽ biểu đồ
-    fig, axes = plt.subplots(2, 2, figsize=(16, 12))
-    axes = axes.flatten()
-    
-    for idx, metric in enumerate(metrics):
-        ax = axes[idx]
-        values = metric_data[metric]
-        
-        # Sắp xếp theo giá trị giảm dần
-        sorted_data = sorted(zip(model_names, values), key=lambda x: x[1], reverse=True)
-        sorted_names = [x[0] for x in sorted_data]
-        sorted_values = [x[1] for x in sorted_data]
-        
-        bars = ax.bar(range(len(sorted_names)), sorted_values, color='steelblue', edgecolor='black', alpha=0.7)
-        ax.set_title(f'{metric.upper()} Comparison', fontsize=14, fontweight='bold')
-        ax.set_xlabel('Model', fontsize=12)
-        ax.set_ylabel(metric.upper(), fontsize=12)
-        ax.set_xticks(range(len(sorted_names)))
-        ax.set_xticklabels(sorted_names, rotation=45, ha='right')
-        ax.set_ylim([0, 1])
-        ax.grid(axis='y', alpha=0.3)
-        
-        # Thêm giá trị trên mỗi bar
-        for i, v in enumerate(sorted_values):
-            ax.text(i, v + 0.01, f'{v:.3f}', ha='center', va='bottom', fontsize=9)
-    
     plt.tight_layout()
-    plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    print(f"Da luu: {save_path}")
+    plt.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close()
+    print(f"Đã lưu: {save_path}")
 
+def plot_f1_heatmap(agg: pd.DataFrame, out_dir: str):
+    alg_order = ["DNN", "DT", "GMM", "LR", "RF", "XGB", "OPCT"]
+    emb_order = ["TFIDF", "Word2Vec", "FastText", "SBERT"]
 
-def plot_metrics_heatmap(results, save_path="Plots/metrics_heatmap.png"):
-    """Vẽ heatmap so sánh tất cả metrics"""
-    if not results:
-        return
-    
-    metrics = ['accuracy', 'precision', 'recall', 'auc']
-    
-    # Chuẩn bị dữ liệu
-    model_names = [r['model_name'] for r in results]
-    data_matrix = []
-    
-    for r in results:
-        row = []
-        for m in metrics:
-            if m in r:
-                row.append(r[m]['mean'])
-            else:
-                row.append(0.0)
-        data_matrix.append(row)
-    
-    data_matrix = np.array(data_matrix)
-    
-    # Vẽ heatmap
-    plt.figure(figsize=(12, max(8, len(model_names) * 0.5)))
-    sns.heatmap(
-        data_matrix.T,
-        xticklabels=model_names,
-        yticklabels=[m.upper() for m in metrics],
-        annot=True,
-        fmt='.3f',
-        cmap='YlOrRd',
-        cbar_kws={'label': 'Score'},
-        linewidths=0.5,
-        linecolor='gray'
+    algorithms = ordered_unique(agg["algorithm"].tolist(), alg_order)
+    embeddings = ordered_unique(agg["embedding"].tolist(), emb_order)
+
+    mat = np.full((len(embeddings), len(algorithms)), np.nan, dtype=float)
+    for _, r in agg.iterrows():
+        i = embeddings.index(r["embedding"])
+        j = algorithms.index(r["algorithm"])
+        mat[i, j] = float(r["f1_mean"])
+
+    plot_heatmap(
+        mat, embeddings, algorithms,
+        title="Hình 1 - Heatmap F1-score (mean)\nSo sánh tổng thể hiệu năng các mô hình",
+        cbar_label="F1-score",
+        save_path=os.path.join(out_dir, "f1_heatmap.png")
     )
-    plt.title('Metrics Heatmap Comparison', fontsize=16, fontweight='bold', pad=20)
-    plt.xlabel('Model', fontsize=12)
-    plt.ylabel('Metric', fontsize=12)
-    plt.xticks(rotation=45, ha='right')
+
+def plot_auc_heatmap(agg: pd.DataFrame, out_dir: str):
+    alg_order = ["DNN", "DT", "GMM", "LR", "RF", "XGB", "OPCT"]
+    emb_order = ["TFIDF", "Word2Vec", "FastText", "SBERT"]
+
+    algorithms = ordered_unique(agg["algorithm"].tolist(), alg_order)
+    embeddings = ordered_unique(agg["embedding"].tolist(), emb_order)
+
+    mat = np.full((len(embeddings), len(algorithms)), np.nan, dtype=float)
+    for _, r in agg.iterrows():
+        i = embeddings.index(r["embedding"])
+        j = algorithms.index(r["algorithm"])
+        mat[i, j] = float(r["auc_mean"]) if pd.notna(r["auc_mean"]) else np.nan
+
+    plot_heatmap(
+        mat, embeddings, algorithms,
+        title="Hình 2 - Heatmap AUC (mean)\nKhả năng phân biệt AI vs Human",
+        cbar_label="AUC",
+        save_path=os.path.join(out_dir, "auc_heatmap.png")
+    )
+
+def plot_top5_f1_bar(agg: pd.DataFrame, out_dir: str):
+    top = agg.sort_values("f1_mean", ascending=False).head(5).copy()
+    plt.figure(figsize=(10, 6))
+    x = np.arange(len(top))
+    y = top["f1_mean"].values
+    plt.bar(x, y)
+    plt.xticks(x, top["model_name"].tolist(), rotation=45, ha="right")
+    plt.ylim(0, 1)
+    plt.grid(axis="y", alpha=0.3)
+    plt.title("Hình 3 - Top 5 mô hình theo F1-score", fontsize=13, fontweight="bold", pad=12)
+    plt.xlabel("Model (Algorithm_Embedding)")
+    plt.ylabel("F1-score (mean)")
+
+    for i, val in enumerate(y):
+        plt.text(i, val + 0.01, f"{val:.3f}", ha="center", va="bottom", fontsize=9)
+
     plt.tight_layout()
-    plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    print(f"Da luu: {save_path}")
+    path = os.path.join(out_dir, "top5_f1_bar.png")
+    plt.savefig(path, dpi=300, bbox_inches="tight")
     plt.close()
+    print(f"Đã lưu: {path}")
 
+def find_prediction_csv(results_dir: str, embedding: str, algorithm: str):
+    """
+    Tìm file CSV dự đoán chứa true_label, y_prob.
+    Nếu repo bạn đặt tên khác, sửa điều kiện match ở đây.
+    """
+    if not os.path.isdir(results_dir):
+        return None
 
-def plot_boxplot_comparison(results, save_path="Plots/boxplot_comparison.png"):
-    """Vẽ boxplot để xem phân bố của các metrics"""
-    if not results:
+    candidates = []
+    for fn in os.listdir(results_dir):
+        if not fn.lower().endswith(".csv"):
+            continue
+        low = fn.lower()
+        if algorithm.lower() in low and embedding.lower() in low:
+            candidates.append(os.path.join(results_dir, fn))
+
+    # ưu tiên file có chữ "pred" hoặc "prob"
+    candidates.sort(key=lambda p: (("pred" not in os.path.basename(p).lower()) and ("prob" not in os.path.basename(p).lower()), p))
+    return candidates[0] if candidates else None
+
+def plot_best_model_confusion_matrix(agg: pd.DataFrame, results_dir: str, out_dir: str):
+    best = agg.sort_values("f1_mean", ascending=False).head(1)
+    if best.empty:
+        print("Không có model để chọn best.")
         return
-    
-    metrics = ['accuracy', 'precision', 'recall', 'auc']
-    
-    # Vẽ boxplot
-    fig, axes = plt.subplots(2, 2, figsize=(16, 12))
-    axes = axes.flatten()
-    
-    for idx, metric in enumerate(metrics):
-        ax = axes[idx]
-        
-        # Chuẩn bị dữ liệu
-        data_for_plot = []
-        labels = []
-        
-        for r in results:
-            if metric in r and len(r[metric]['values']) > 0:
-                data_for_plot.append(r[metric]['values'])
-                labels.append(r['model_name'])
-        
-        if data_for_plot:
-            bp = ax.boxplot(data_for_plot, tick_labels=labels, patch_artist=True)
-            for patch in bp['boxes']:
-                patch.set_facecolor('lightblue')
-                patch.set_alpha(0.7)
-            
-            ax.set_title(f'{metric.upper()} Distribution', fontsize=14, fontweight='bold')
-            ax.set_ylabel(metric.upper(), fontsize=12)
-            ax.set_ylim([0, 1])
-            ax.tick_params(axis='x', rotation=45)
-            ax.grid(axis='y', alpha=0.3)
-    
+
+    embedding = best.iloc[0]["embedding"]
+    algorithm = best.iloc[0]["algorithm"]
+    model_name = best.iloc[0]["model_name"]
+    best_f1 = float(best.iloc[0]["f1_mean"])
+
+    csv_path = find_prediction_csv(results_dir, embedding, algorithm)
+    if not csv_path:
+        print(f"[SKIP] Không tìm thấy file CSV dự đoán cho {model_name}.")
+        print("Bạn cần export file dự đoán (true_label, y_prob) từ module train để vẽ confusion matrix.")
+        return
+
+    df = pd.read_csv(csv_path)
+    if "true_label" not in df.columns or "y_prob" not in df.columns:
+        print(f"[SKIP] File {csv_path} thiếu cột true_label/y_prob.")
+        return
+
+    y_true = df["true_label"].astype(int).values
+    y_prob = df["y_prob"].astype(float).values
+    y_pred = (y_prob >= 0.5).astype(int)
+
+    cm = confusion_matrix(y_true, y_pred)
+    plt.figure(figsize=(7, 6))
+    plt.imshow(cm, aspect="auto")
+    plt.xticks([0, 1], ["Human(0)", "AI(1)"])
+    plt.yticks([0, 1], ["Human(0)", "AI(1)"])
+    plt.title(f"Hình 4 - Confusion Matrix (best model)\n{model_name} | F1={best_f1:.3f}", fontsize=13, fontweight="bold", pad=12)
+    plt.xlabel("Dự đoán (Predicted)")
+    plt.ylabel("Thực tế (Actual)")
+    plt.colorbar()
+
+    for i in range(2):
+        for j in range(2):
+            plt.text(j, i, str(cm[i, j]), ha="center", va="center", fontsize=12, fontweight="bold")
+
     plt.tight_layout()
-    plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    print(f"Da luu: {save_path}")
+    path = os.path.join(out_dir, "confusion_matrix_best.png")
+    plt.savefig(path, dpi=300, bbox_inches="tight")
     plt.close()
+    print(f"Đã lưu: {path} (nguồn CSV: {os.path.basename(csv_path)})")
 
-
-def plot_embedding_comparison(results, save_path="Plots/embedding_comparison.png"):
-    """So sánh hiệu quả của các embedding methods"""
-    if not results:
-        return
-    
-    metrics = ['accuracy', 'precision', 'recall', 'auc']
-    
-    # Group theo embedding
-    embedding_data = {}
-    for r in results:
-        emb = r['embedding']
-        if emb not in embedding_data:
-            embedding_data[emb] = {m: [] for m in metrics}
-        
-        for m in metrics:
-            if m in r:
-                embedding_data[emb][m].append(r[m]['mean'])
-    
-    # Tính mean cho mỗi embedding
-    embedding_means = {}
-    for emb, data in embedding_data.items():
-        embedding_means[emb] = {m: np.mean(data[m]) if data[m] else 0.0 for m in metrics}
-    
-    # Vẽ biểu đồ
-    fig, ax = plt.subplots(figsize=(10, 6))
-    x = np.arange(len(metrics))
-    width = 0.35
-    
-    embeddings = list(embedding_means.keys())
-    for i, emb in enumerate(embeddings):
-        offset = (i - len(embeddings)/2 + 0.5) * width / len(embeddings)
-        values = [embedding_means[emb][m] for m in metrics]
-        ax.bar(x + offset, values, width/len(embeddings), label=emb, alpha=0.8)
-    
-    ax.set_xlabel('Metrics', fontsize=12)
-    ax.set_ylabel('Score', fontsize=12)
-    ax.set_title('Embedding Methods Comparison', fontsize=14, fontweight='bold')
-    ax.set_xticks(x)
-    ax.set_xticklabels([m.upper() for m in metrics])
-    ax.set_ylim([0, 1])
-    ax.legend()
-    ax.grid(axis='y', alpha=0.3)
-    
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    print(f"Da luu: {save_path}")
-    plt.close()
-
-
-def create_summary_table(results, save_path="Plots/summary_table.txt"):
-    """Tạo bảng tóm tắt kết quả"""
-    if not results:
-        return
-    
-    metrics = ['accuracy', 'precision', 'recall', 'auc']
-    
-    with open(save_path, 'w', encoding='utf-8') as f:
-        f.write("=" * 80 + "\n")
-        f.write("TOM TAT KET QUA CAC MODELS\n")
-        f.write("=" * 80 + "\n\n")
-        
-        for r in sorted(results, key=lambda x: x['model_name']):
-            f.write(f"\n{r['model_name']}:\n")
-            f.write("-" * 80 + "\n")
-            for metric in metrics:
-                if metric in r:
-                    mean_val = r[metric]['mean']
-                    std_val = r[metric]['std']
-                    f.write(f"  {metric.upper():12s}: {mean_val:.4f} ± {std_val:.4f}\n")
-                else:
-                    f.write(f"  {metric.upper():12s}: N/A\n")
-            f.write("\n")
-    
-    print(f"Da luu: {save_path}")
-
-
+# -------------------- Main --------------------
 def main():
-    """Hàm chính"""
     import sys
     import io
     # Set UTF-8 encoding for output
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
     
-    print("=" * 60)
-    print("VE DO THI SO SANH KET QUA CAC MODELS")
-    print("=" * 60)
-    
-    print("\nDang load du lieu tu cac file .npz...")
-    results = load_results_from_npz()
-    
-    if not results:
-        print("Khong tim thay du lieu trong Results/*.npz!")
-        print("Hay chay cac experiments truoc bang main.py")
-        return
-    
-    print(f"Da load {len(results)} models")
-    print(f"   Models: {', '.join([r['model_name'] for r in results])}")
-    
-    # Vẽ các biểu đồ
-    print("\nDang ve bieu do...")
-    plot_comparison_bar_chart(results)
-    plot_metrics_heatmap(results)
-    plot_embedding_comparison(results)
-    plot_boxplot_comparison(results)
-    
-    # Tạo bảng tóm tắt
-    print("\nDang tao bang tom tat...")
-    create_summary_table(results)
-    
-    print("\n" + "=" * 60)
-    print("HOAN TAT! Tat ca bieu do da duoc luu trong thu muc Plots/")
-    print("=" * 60)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--jsonl", default="Results/runs.jsonl", help="Đường dẫn runs.jsonl")
+    parser.add_argument("--results_dir", default="Results", help="Folder Results (để tìm CSV dự đoán)")
+    parser.add_argument("--out", default="Plots", help="Folder output plots")
+    args = parser.parse_args()
 
+    ensure_dir(args.out)
+
+    df = load_runs_jsonl(args.jsonl)
+    agg = aggregate_models(df)
+
+    # 4 plots
+    plot_f1_heatmap(agg, args.out)
+    plot_auc_heatmap(agg, args.out)
+    plot_top5_f1_bar(agg, args.out)
+    plot_best_model_confusion_matrix(agg, args.results_dir, args.out)
+
+    print("\nHOÀN TẤT: Tất cả biểu đồ đã được lưu trong:", args.out)
 
 if __name__ == "__main__":
     main()

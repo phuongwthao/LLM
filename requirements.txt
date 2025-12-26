@@ -74,3 +74,10 @@ urllib3==2.1.0
 Werkzeug==3.0.1
 wrapt==1.14.1
 zipp==3.17.0
+gensim>=4.0.0
+sentence-transformers>=2.2.0
+xgboost>=2.0.0
+prettytable>=3.0.0
+torch>=1.13.0
+transformers>=4.21.0
+tf-keras>=2.20.0
